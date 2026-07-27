@@ -11,7 +11,7 @@ from telegram.ext import (
 )
 
 # Fetch token from environment variable or fallback to string
-TOKEN = os.getenv("BOT_TOKEN", "8990008320:AAFirWwp9JrkLwAYh6ZmcGgJsgsQ30khJ-I")
+TOKEN = os.getenv("BOT_TOKEN", "8990008320:AAGrtpGSPXRCCTqzlXdA7M9hAh2TUSg1TOs")
 
 def extract_emojis(text: str):
     """Extract individual unicode emojis from input string."""
