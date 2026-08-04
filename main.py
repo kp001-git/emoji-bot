@@ -76,11 +76,28 @@ async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
     return None
 
 
-async def emoji_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 Send me two emojis or use me inline in any chat!"
+        "Send me two emojis to merge them into a sticker, or use me inline in any chat!\n\n"
+        "Updates & support: https://t.me/souldumpp"
     )
 
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "How to use:\n"
+        "1. Send any two emojis directly in this chat.\n"
+        "2. Or type @botusername <emoji1><emoji2> in any chat for inline stickers.\n\n"
+        "Channel: https://t.me/souldumpp"
+    )
+
+
+async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Emoji Merger Bot\n"
+        "Powered by Google Emoji Kitchen.\n\n"
+        "Developer & Updates: https://t.me/souldumpp"
+    )
 
 async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     emojis = extract_emojis(update.message.text or "")
@@ -169,7 +186,13 @@ async def handle_emoji_inline(
 
 async def main():
     app = Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", emoji_start))
+
+    # Command Handlers
+    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("about", about_command))
+
+    # Text & Inline Handlers
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_emoji_dm)
     )
@@ -181,7 +204,6 @@ async def main():
 
     print("🚀 Emoji Merger Bot is running!")
     await asyncio.Event().wait()
-
 
 if __name__ == "__main__":
     start_keep_alive()
