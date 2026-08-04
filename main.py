@@ -9,7 +9,6 @@ from PIL import Image
 from telegram import (
     InlineQueryResultArticle,
     InlineQueryResultCachedSticker,
-    InlineQueryResultPhoto,
     InputTextMessageContent,
     Update,
 )
