@@ -3,9 +3,9 @@ import io
 import logging
 import os
 import re
-from keep_alive import start_keep_alive
 import httpx
 from PIL import Image
+from keep_alive import start_keep_alive
 from telegram import (
     InlineQueryResultArticle,
     InlineQueryResultCachedSticker,
@@ -26,7 +26,6 @@ logging.basicConfig(
     level=logging.INFO,
 )
 
-# Configuration via Environment Variables
 BOT_TOKEN = os.getenv("BOT_EMOJI_TOKEN", "YOUR_LOCAL_EMOJI_BOT_TOKEN")
 DUMP_CHAT_ID = int(os.getenv("DUMP_CHAT_ID", "-100XXXXXXXXXX"))
 
@@ -43,7 +42,6 @@ def get_merged_emoji_url(e1: str, e2: str) -> str:
 
 
 async def fetch_and_convert_emoji_to_webp(img_url: str) -> io.BytesIO | None:
-    """Downloads PNG from API and converts it to transparent WEBP BytesIO."""
     try:
         res = await http_client.get(img_url)
         if res.status_code == 200:
@@ -60,14 +58,11 @@ async def fetch_and_convert_emoji_to_webp(img_url: str) -> io.BytesIO | None:
 
 
 async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
-    """Tries original order (e1_e2), and if 404, automatically tries reverse order (e2_e1)."""
-    # 1. Direct Order
     url1 = get_merged_emoji_url(e1, e2)
     webp = await fetch_and_convert_emoji_to_webp(url1)
     if webp:
         return webp
 
-    # 2. Reverse Order Fallback
     url2 = get_merged_emoji_url(e2, e1)
     webp_rev = await fetch_and_convert_emoji_to_webp(url2)
     if webp_rev:
@@ -76,6 +71,7 @@ async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
     return None
 
 
+# --- COMMAND HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Send me two emojis to merge them into a sticker, or use me inline in any chat!\n\n"
@@ -98,6 +94,7 @@ async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Powered by Google Emoji Kitchen.\n\n"
         "Developer & Updates: https://t.me/souldumpp"
     )
+
 
 async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     emojis = extract_emojis(update.message.text or "")
@@ -155,16 +152,7 @@ async def handle_emoji_inline(
                         )
                     except Exception as dump_err:
                         logging.error(f"Dump chat failed: {dump_err}")
-                        img_url = get_merged_emoji_url(e1, e2)
-                        results.append(
-                            InlineQueryResultPhoto(
-                                id=f"photo_{hash(combo_key)}",
-                                photo_url=img_url,
-                                thumbnail_url=img_url,
-                            )
-                        )
                 else:
-                    # In-chat warning card if no combination exists
                     results.append(
                         InlineQueryResultArticle(
                             id=f"not_found_{hash(combo_key)}",
@@ -187,12 +175,12 @@ async def handle_emoji_inline(
 async def main():
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Command Handlers
+    # Register Command Handlers
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("about", about_command))
 
-    # Text & Inline Handlers
+    # Register Text & Inline Handlers
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_emoji_dm)
     )
@@ -204,6 +192,7 @@ async def main():
 
     print("🚀 Emoji Merger Bot is running!")
     await asyncio.Event().wait()
+
 
 if __name__ == "__main__":
     start_keep_alive()
