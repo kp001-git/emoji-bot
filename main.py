@@ -3,15 +3,16 @@ import io
 import logging
 import os
 import re
+from keep_alive import start_keep_alive
 import httpx
 from PIL import Image
-from keep_alive import start_keep_alive
 from telegram import (
     InlineQueryResultArticle,
     InlineQueryResultCachedSticker,
     InputTextMessageContent,
     Update,
 )
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -71,28 +72,46 @@ async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
     return None
 
 
-# --- COMMAND HANDLERS ---
+# --- CLEAN HTML COMMAND HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "👋 <b>Welcome!</b>\n\n"
+        "Send me two emojis to merge them into a custom sticker, or type "
+        "<code>@botusername &lt;emoji1&gt;&lt;emoji2&gt;</code> in any chat!\n\n"
+        '🔗 <b>Developer:</b> <a href="https://t.me/souldumpp">Soul</a>'
+    )
     await update.message.reply_text(
-        "Send me two emojis to merge them into a sticker, or use me inline in any chat!\n\n"
-        "Updates & support: https://t.me/souldumpp"
+        text,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
     )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "How to use:\n"
+    text = (
+        "🛠 <b>How to use this bot:</b>\n\n"
         "1. Send any two emojis directly in this chat.\n"
-        "2. Or type @emojimergerbot <emoji1><emoji2> in any chat for inline stickers.\n\n"
-        "Channel: https://t.me/souldumpp"
+        "2. Or type <code>@botusername &lt;emoji1&gt;&lt;emoji2&gt;</code> in any chat for inline sticker previews.\n\n"
+        '💬 <b>Support / Updates:</b> <a href="https://t.me/souldumpp">Soul</a>'
+    )
+    await update.message.reply_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
     )
 
 
 async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "ℹ️ <b>About This Bot</b>\n\n"
+        "• <b>Purpose:</b> Merges emojis into transparent WEBP stickers on the fly.\n"
+        "• <b>Engine:</b> Powered by Google Emoji Kitchen.\n"
+        '• <b>Developer / Channel:</b> <a href="https://t.me/souldumpp">Soul</a>'
+    )
     await update.message.reply_text(
-        "Emoji Merger Bot\n"
-        "Powered by Google Emoji Kitchen.\n\n"
-        "Developer & Updates: https://t.me/souldumpp"
+        text,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
     )
 
 
@@ -175,7 +194,7 @@ async def handle_emoji_inline(
 async def main():
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Register Command Handlers
+    # Register Clean Command Handlers
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("about", about_command))
