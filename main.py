@@ -83,7 +83,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "How to use:\n"
         "1. Send any two emojis directly in this chat.\n"
-        "2. Or type @botusername <emoji1><emoji2> in any chat for inline stickers.\n\n"
+        "2. Or type @emojimergerbot <emoji1><emoji2> in any chat for inline stickers.\n\n"
         "Channel: https://t.me/souldumpp"
     )
 
