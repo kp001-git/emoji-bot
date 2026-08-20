@@ -2,6 +2,9 @@ import asyncio
 import io
 import logging
 import os
+from dotenv import load_dotenv
+
+load_dotenv()  # Loads variables from .env
 import re
 from keep_alive import start_keep_alive
 import httpx
