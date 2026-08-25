@@ -35,9 +35,14 @@ BOT_TOKEN = os.getenv("BOT_EMOJI_TOKEN", "")
 DUMP_CHAT_ID = int(os.getenv("DUMP_CHAT_ID", "0"))
 
 EMOJI_CACHE = {}
-http_client = httpx.AsyncClient(timeout=10.0)
+http_client = httpx.AsyncClient(timeout=8.0)
 
-# Popular companion emojis used to generate suggestions when only 1 emoji is passed
+# Comprehensive Emoji Regex (Handles BMP + SMP + Variation Selectors)
+EMOJI_REGEX = re.compile(
+    r"(\ud83d[\ude00-\ude4f]|[\u2600-\u27bf]|[\ud83c-\ud83e][\ud000-\udfff]|\u2764\ufe0f|\u2764|\u2728|\u2b50)",
+    flags=re.UNICODE,
+)
+
 SUGGESTION_PALETTE = [
     "✨",
     "❤️",
@@ -54,8 +59,15 @@ SUGGESTION_PALETTE = [
 
 
 def extract_emojis(text: str):
-    """Extracts all unicode emojis from a string."""
-    return re.findall(r"[\U00010000-\U0010ffff]", text)
+    """Extracts all emojis including hearts, stars, and symbols."""
+    # Match standard supplementary characters and common BMP emoji ranges
+    extended_pattern = re.compile(
+        r"[\U00010000-\U0010ffff]|[\u2600-\u27ff]|[\u2300-\u23ff]|[\u2b50\u2b55\u200d\ufe0f]"
+    )
+    raw_matches = extended_pattern.findall(text)
+    # Clean out stray invisible variation selectors
+    cleaned = [c for c in raw_matches if c not in ("\ufe0f", "\u200d", " ")]
+    return cleaned
 
 
 def get_merged_emoji_url(e1: str, e2: str) -> str:
@@ -63,30 +75,37 @@ def get_merged_emoji_url(e1: str, e2: str) -> str:
 
 
 async def fetch_and_convert_emoji_to_webp(img_url: str) -> io.BytesIO | None:
-    """Downloads image and converts it into a transparent WEBP sticker buffer."""
+    """Downloads image, checks for invalid dummy graphics, and converts to WEBP."""
     try:
         res = await http_client.get(img_url)
         if res.status_code == 200:
-            img = Image.open(io.BytesIO(res.content)).convert("RGBA")
+            content = res.content
+            # The API returns a very specific small byte length or text for 'NOT FOUND'
+            if b"NOT FOUND" in content or len(content) < 1200:
+                return None
+
+            img = Image.open(io.BytesIO(content)).convert("RGBA")
+
             bio = io.BytesIO()
             bio.name = "sticker.webp"
-            img.save(bio, "WEBP")
+            img.save(bio, "WEBP", quality=90)
             bio.seek(0)
             return bio
         return None
     except Exception as e:
-        logging.error(f"Error downloading emoji artwork: {e}")
+        logging.error(f"Error fetching emoji graphic: {e}")
         return None
 
 
 async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
-    """Attempts direct and reversed emoji combinations."""
+    """Attempts direct blend followed by reversed blend."""
+    # Direct attempt
     url1 = get_merged_emoji_url(e1, e2)
     webp = await fetch_and_convert_emoji_to_webp(url1)
     if webp:
         return webp
 
-    # Fallback to reversed order
+    # Reverse attempt
     url2 = get_merged_emoji_url(e2, e1)
     webp_rev = await fetch_and_convert_emoji_to_webp(url2)
     if webp_rev:
@@ -98,7 +117,7 @@ async def get_valid_emoji_sticker(e1: str, e2: str) -> io.BytesIO | None:
 async def get_or_cache_sticker_file_id(
     context: ContextTypes.DEFAULT_TYPE, e1: str, e2: str
 ) -> str | None:
-    """Gets cached Telegram file_id or uploads to Dump Channel to generate one."""
+    """Safely retrieves cached Telegram sticker file_id or dumps and caches."""
     combo_key = f"{e1}_{e2}"
     rev_key = f"{e2}_{e1}"
 
@@ -117,25 +136,26 @@ async def get_or_cache_sticker_file_id(
         )
         file_id = sent_msg.sticker.file_id
         EMOJI_CACHE[combo_key] = file_id
+        EMOJI_CACHE[rev_key] = file_id
 
-        # Clean up dump chat immediately
+        # Delete message to keep dump chat clean
         await context.bot.delete_message(
             chat_id=DUMP_CHAT_ID, message_id=sent_msg.message_id
         )
         return file_id
     except Exception as err:
-        logging.error(f"Dump channel caching error for {e1}+{e2}: {err}")
+        logging.error(f"Dump channel caching error ({e1}+{e2}): {err}")
         return None
 
 
 # --- COMMAND HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
-        "👋 <b>Welcome to Emoji Merger Bot!</b>\n\n"
-        "• Send <b>1 emoji</b> for automatic blend suggestions.\n"
+        "👋 <b>Welcome!</b>\n\n"
+        "• Send <b>1 emoji</b> for blend suggestions.\n"
         "• Send <b>2 emojis</b> for an instant merged sticker.\n"
         "• Send <b>3+ emojis</b> to merge multiple combinations at once!\n\n"
-        "You can also type <code>@emojimergerbot &lt;emojis&gt;</code> in any chat for inline sticker results.\n\n"
+        "You can also use inline mode: <code>@emojimergerbot &lt;emojis&gt;</code>\n\n"
         '🔗 <b>Developer:</b> <a href="https://t.me/souldumpp">@souldumpp</a>'
     )
     await update.message.reply_text(
@@ -149,7 +169,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1. <b>Single Emoji:</b> Send 1 emoji (e.g., 🐸) to preview recommended mixes.\n"
         "2. <b>Direct Merge:</b> Send 2 emojis (e.g., 🐱 🚀) for a direct sticker.\n"
         "3. <b>Multi-Merge:</b> Send 3+ emojis (e.g., 🐱 🐶 🦊) to batch merge.\n"
-        "4. <b>Inline Mode:</b> Type <code>@emojimergerbot &lt;emojis&gt;</code> in any chat.\n\n"
+        "4. <b>Inline:</b> Type <code>@emojimergerbot &lt;emojis&gt;</code> in any chat.\n\n"
         '💬 <b>Support / Contact:</b> <a href="https://t.me/souldumpp">Click Here</a>'
     )
     await update.message.reply_text(
@@ -161,7 +181,7 @@ async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "ℹ️ <b>About This Bot</b>\n\n"
         "• <b>Purpose:</b> Merges emojis into transparent WEBP stickers on the fly.\n"
-        "• <b>Engine:</b> Google Emoji Kitchen.\n"
+        "• <b>Engine:</b> Powered by Google Emoji Kitchen.\n"
         '• <b>Developer / Channel:</b> <a href="https://t.me/souldumpp">@souldumpp</a>'
     )
     await update.message.reply_text(
@@ -172,23 +192,22 @@ async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- DIRECT MESSAGE HANDLER ---
 async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     emojis = extract_emojis(update.message.text or "")
-
     if not emojis:
         await update.message.reply_text("Please send one or more valid emojis!")
         return
 
-    # Scenario 1: Exactly 1 Emoji -> Suggest top blends
+    # 1 Emoji -> Suggest top blends
     if len(emojis) == 1:
         base_emoji = emojis[0]
-        # Include self-merge + suggestion palette
         candidates = [base_emoji] + SUGGESTION_PALETTE
-        sent_count = 0
 
-        for companion in candidates:
-            if sent_count >= 5:  # Send top 5 available suggestions in DM
-                break
-            webp_file = await get_valid_emoji_sticker(base_emoji, companion)
-            if webp_file:
+        # Fetch in parallel
+        tasks = [get_valid_emoji_sticker(base_emoji, c) for c in candidates]
+        results = await asyncio.gather(*tasks)
+
+        sent_count = 0
+        for webp_file in results:
+            if webp_file and sent_count < 6:
                 await update.message.reply_sticker(sticker=webp_file)
                 sent_count += 1
 
@@ -198,7 +217,7 @@ async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    # Scenario 2: Exactly 2 Emojis -> Direct Blend
+    # 2 Emojis -> Direct Merge
     if len(emojis) == 2:
         webp_file = await get_valid_emoji_sticker(emojis[0], emojis[1])
         if webp_file:
@@ -209,12 +228,13 @@ async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    # Scenario 3: 3+ Emojis -> Multi-combo Batch Merging
-    pairs = list(itertools.combinations(emojis, 2))
-    sent_any = False
+    # 3+ Emojis -> Multi-combo Batch
+    pairs = list(itertools.combinations(emojis, 2))[:8]
+    tasks = [get_valid_emoji_sticker(e1, e2) for e1, e2 in pairs]
+    results = await asyncio.gather(*tasks)
 
-    for e1, e2 in pairs[:6]:  # Limit to first 6 pairs to prevent spam
-        webp_file = await get_valid_emoji_sticker(e1, e2)
+    sent_any = False
+    for webp_file in results:
         if webp_file:
             await update.message.reply_sticker(sticker=webp_file)
             sent_any = True
@@ -225,7 +245,7 @@ async def handle_emoji_dm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-# --- INLINE QUERY HANDLER ---
+# --- FAST PARALLEL INLINE QUERY HANDLER ---
 async def handle_emoji_inline(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
@@ -238,7 +258,7 @@ async def handle_emoji_inline(
             InlineQueryResultArticle(
                 id="inline_prompt",
                 title="Type an emoji to merge",
-                description="Example: @emojimergerbot 🐱🚀 or @emojimergerbot 🐸",
+                description="Example: @emojimergerbot 😂❤️ or @emojimergerbot 🐸",
                 thumbnail_url="https://cdn-icons-png.flaticon.com/512/463/463612.png",
                 input_message_content=InputTextMessageContent(
                     "Try typing <code>@emojimergerbot 🐱🚀</code> to blend emojis!",
@@ -251,15 +271,17 @@ async def handle_emoji_inline(
         )
         return
 
-    # 1 Emoji -> Show Suggestions Carousel
+    # 1 Emoji Input: Parallel fetch suggestion palette
     if len(emojis) == 1:
         base_emoji = emojis[0]
         palette = [base_emoji] + SUGGESTION_PALETTE
+        tasks = [
+            get_or_cache_sticker_file_id(context, base_emoji, companion)
+            for companion in palette
+        ]
+        file_ids = await asyncio.gather(*tasks)
 
-        for companion in palette:
-            file_id = await get_or_cache_sticker_file_id(
-                context, base_emoji, companion
-            )
+        for companion, file_id in zip(palette, file_ids):
             if file_id:
                 results.append(
                     InlineQueryResultCachedSticker(
@@ -268,35 +290,43 @@ async def handle_emoji_inline(
                     )
                 )
 
-    # 2 Emojis -> Show Direct Blend (and self-merges)
+    # 2 Emojis Input: Primary blend + self merges + related blends
     elif len(emojis) == 2:
         e1, e2 = emojis[0], emojis[1]
-        file_id = await get_or_cache_sticker_file_id(context, e1, e2)
-        if file_id:
-            results.append(
-                InlineQueryResultCachedSticker(
-                    id=f"pair_{hash(f'{e1}_{e2}')}",
-                    sticker_file_id=file_id,
-                )
-            )
-        # Also offer self-merges if distinct
-        if e1 != e2:
-            for em in (e1, e2):
-                self_id = await get_or_cache_sticker_file_id(context, em, em)
-                if self_id:
-                    results.append(
-                        InlineQueryResultCachedSticker(
-                            id=f"self_{hash(f'{em}_{em}')}",
-                            sticker_file_id=self_id,
-                        )
-                    )
+        pair_candidates = [(e1, e2), (e1, e1), (e2, e2)]
+        for extra in ["✨", "🔥", "❤️", "💀", "👻"]:
+            if extra not in (e1, e2):
+                pair_candidates.append((e1, extra))
 
-    # 3+ Emojis -> Multi-combo Gallery
+        tasks = [
+            get_or_cache_sticker_file_id(context, p1, p2)
+            for p1, p2 in pair_candidates
+        ]
+        file_ids = await asyncio.gather(*tasks)
+
+        seen_ids = set()
+        for (p1, p2), file_id in zip(pair_candidates, file_ids):
+            if file_id and file_id not in seen_ids:
+                seen_ids.add(file_id)
+                results.append(
+                    InlineQueryResultCachedSticker(
+                        id=f"pair_{hash(f'{p1}_{p2}')}",
+                        sticker_file_id=file_id,
+                    )
+                )
+
+    # 3+ Emojis Input: Parallel batch merge
     else:
-        pairs = list(itertools.combinations(emojis, 2))
-        for e1, e2 in pairs[:10]:
-            file_id = await get_or_cache_sticker_file_id(context, e1, e2)
-            if file_id:
+        pairs = list(itertools.combinations(emojis, 2))[:12]
+        tasks = [
+            get_or_cache_sticker_file_id(context, e1, e2) for e1, e2 in pairs
+        ]
+        file_ids = await asyncio.gather(*tasks)
+
+        seen_ids = set()
+        for (e1, e2), file_id in zip(pairs, file_ids):
+            if file_id and file_id not in seen_ids:
+                seen_ids.add(file_id)
                 results.append(
                     InlineQueryResultCachedSticker(
                         id=f"multi_{hash(f'{e1}_{e2}')}",
@@ -304,15 +334,16 @@ async def handle_emoji_inline(
                     )
                 )
 
+    # Fallback card if zero blends exist
     if not results:
         results.append(
             InlineQueryResultArticle(
                 id="no_results",
                 title="No Combinations Available",
-                description="Google Emoji Kitchen does not support this blend yet.",
+                description="Google Emoji Kitchen does not have artwork for this combo.",
                 thumbnail_url="https://cdn-icons-png.flaticon.com/512/463/463612.png",
                 input_message_content=InputTextMessageContent(
-                    f"⚠️ No Emoji Kitchen combinations available for: {' '.join(emojis)}"
+                    f"⚠️ No Emoji Kitchen combinations found for: {' '.join(emojis)}"
                 ),
             )
         )
@@ -328,7 +359,7 @@ async def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("about", about_command))
 
-    # DM & Inline Query Handlers
+    # Message & Inline Query Handlers
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_emoji_dm)
     )
