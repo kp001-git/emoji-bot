@@ -2,3 +2,6 @@ venv/
 __pycache__/
 *.pyc
 .env
+emojimergerbot_state.json
+emojimergerbot_backup.json
+all_bots_db_index.json
