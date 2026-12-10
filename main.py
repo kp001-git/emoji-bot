@@ -45,7 +45,7 @@ DUMP_CHAT_ID = int(os.getenv("DUMP_CHAT_ID", "0") or "0")
 BACKUP_CHANNEL_ID = int(
     os.getenv("BACKUP_CHANNEL_ID") or os.getenv("DUMP_CHAT_ID") or "-1004221944434"
 )
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8082384129") or "8082384129")
 
 STATE_FILE = "emojimergerbot_state.json"
 BACKUP_FILE = "emojimergerbot_backup.json"
@@ -191,10 +191,49 @@ def _hydrate_from_payload(data: dict) -> bool:
     return True
 
 
+def _get_index_entry(index_data: dict) -> dict | None:
+    if not isinstance(index_data, dict):
+        return None
+    bots_map = index_data.get("bots")
+    if isinstance(bots_map, dict) and isinstance(bots_map.get("emojimergerbot"), dict):
+        return bots_map["emojimergerbot"]
+    if isinstance(index_data.get("emojimergerbot"), dict):
+        return index_data["emojimergerbot"]
+    return None
+
+
 async def perform_backup(bot) -> int | None:
     """Safely backs up BOT_STATE and EMOJI_CACHE to BACKUP_CHANNEL_ID using shared index."""
     async with _backup_lock:
         try:
+            now_ist = get_ist_now()
+            BOT_STATE["meta"]["last_backup_ist"] = now_ist
+
+            payload = {
+                "bot": "emojimergerbot",
+                "exported_at_ist": now_ist,
+                "state": BOT_STATE,
+                "emoji_cache": EMOJI_CACHE,
+            }
+            save_local_json(BACKUP_FILE, payload)
+
+            backup_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode(
+                "utf-8"
+            )
+            backup_bio = io.BytesIO(backup_bytes)
+            backup_bio.name = BACKUP_FILE
+
+            # 1. Upload emojimergerbot_backup.json to BACKUP_CHANNEL_ID
+            sent_backup = await bot.send_document(
+                chat_id=BACKUP_CHANNEL_ID,
+                document=backup_bio,
+                caption=f"#emojimergerbot_db | {now_ist}",
+                disable_notification=True,
+            )
+            new_backup_msg_id = sent_backup.message_id
+            new_backup_file_id = sent_backup.document.file_id
+
+            # 2. Re-fetch chat.pinned_message right before writing index to avoid overwriting other bots
             chat = await bot.get_chat(BACKUP_CHANNEL_ID)
             pinned = chat.pinned_message
             index_data: dict = {}
@@ -222,36 +261,11 @@ async def perform_backup(bot) -> int | None:
                 if isinstance(local_index, dict):
                     index_data = local_index
 
-            now_ist = get_ist_now()
-            BOT_STATE["meta"]["last_backup_ist"] = now_ist
-            old_backup_msg_id = BOT_STATE["meta"].get("backup_msg_id") or (
-                index_data.get("emojimergerbot", {}).get("message_id")
-                if isinstance(index_data.get("emojimergerbot"), dict)
-                else None
-            )
-
-            payload = {
-                "bot": "emojimergerbot",
-                "exported_at_ist": now_ist,
-                "state": BOT_STATE,
-                "emoji_cache": EMOJI_CACHE,
-            }
-            save_local_json(BACKUP_FILE, payload)
-
-            backup_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode(
-                "utf-8"
-            )
-            backup_bio = io.BytesIO(backup_bytes)
-            backup_bio.name = BACKUP_FILE
-
-            sent_backup = await bot.send_document(
-                chat_id=BACKUP_CHANNEL_ID,
-                document=backup_bio,
-                caption="#emojimergerbot_db",
-                disable_notification=True,
-            )
-            new_backup_msg_id = sent_backup.message_id
-            new_backup_file_id = sent_backup.document.file_id
+            # 3. Delete ONLY @emojimergerbot's previous backup message_id
+            prev_entry = _get_index_entry(index_data)
+            old_backup_msg_id = (
+                prev_entry.get("message_id") if prev_entry else None
+            ) or BOT_STATE["meta"].get("backup_msg_id")
 
             if old_backup_msg_id and old_backup_msg_id != new_backup_msg_id:
                 try:
@@ -263,13 +277,19 @@ async def perform_backup(bot) -> int | None:
                         f"Could not delete old backup msg {old_backup_msg_id}: {del_err}"
                     )
 
+            # 4. Merge emojimergerbot entry into index_data, upload & pin silently, delete old index
             BOT_STATE["meta"]["backup_msg_id"] = new_backup_msg_id
-            index_data["emojimergerbot"] = {
+            new_entry = {
                 "message_id": new_backup_msg_id,
                 "file_id": new_backup_file_id,
                 "filename": BACKUP_FILE,
+                "updated_at": now_ist,
                 "updated_at_ist": now_ist,
             }
+            if isinstance(index_data.get("bots"), dict):
+                index_data["bots"]["emojimergerbot"] = new_entry
+            else:
+                index_data["emojimergerbot"] = new_entry
             save_local_json(INDEX_FILE, index_data)
 
             index_bytes = json.dumps(
@@ -281,7 +301,7 @@ async def perform_backup(bot) -> int | None:
             sent_index = await bot.send_document(
                 chat_id=BACKUP_CHANNEL_ID,
                 document=index_bio,
-                caption="#all_bots_db_index",
+                caption=f"#all_bots_db_index | {now_ist}",
                 disable_notification=True,
             )
 
@@ -351,7 +371,7 @@ async def restore_on_startup(bot) -> None:
             )
             if isinstance(index_data, dict):
                 save_local_json(INDEX_FILE, index_data)
-                entry = index_data.get("emojimergerbot")
+                entry = _get_index_entry(index_data)
                 if isinstance(entry, dict):
                     payload = None
                     if entry.get("file_id"):
@@ -364,6 +384,8 @@ async def restore_on_startup(bot) -> None:
                         )
                     if payload and _hydrate_from_payload(payload):
                         BOT_STATE["meta"]["index_msg_id"] = pinned.message_id
+                        save_local_json(BACKUP_FILE, payload)
+                        save_local_json(STATE_FILE, BOT_STATE)
                         restored = True
 
         elif pinned and pinned.document and (
@@ -374,6 +396,8 @@ async def restore_on_startup(bot) -> None:
                 bot, pinned.document.file_id
             )
             if payload and _hydrate_from_payload(payload):
+                save_local_json(BACKUP_FILE, payload)
+                save_local_json(STATE_FILE, BOT_STATE)
                 restored = True
     except Exception as e:
         logging.warning(f"Remote restore check failed: {e}")
@@ -399,6 +423,11 @@ async def restore_on_startup(bot) -> None:
 async def track_user_activity(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
+    # CRITICAL Loop-Breaker Guards
+    if update.channel_post or update.edited_channel_post:
+        return
+    if update.effective_chat and update.effective_chat.id == BACKUP_CHANNEL_ID:
+        return
     user = update.effective_user
     if not user or user.is_bot:
         return
