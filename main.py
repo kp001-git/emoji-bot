@@ -81,7 +81,9 @@ BOT_STATE: dict = {
     "activity_logs": [],
 }
 
+BACKUP_DEBOUNCE_SECONDS = 300  # 5 minutes (300000ms)
 _backup_lock = asyncio.Lock()
+_is_backing_up = False
 _backup_debounce_task: asyncio.Task | None = None
 http_client = httpx.AsyncClient(timeout=8.0)
 
@@ -204,7 +206,13 @@ def _get_index_entry(index_data: dict) -> dict | None:
 
 async def perform_backup(bot) -> int | None:
     """Safely backs up BOT_STATE and EMOJI_CACHE to BACKUP_CHANNEL_ID using shared index."""
+    global _is_backing_up
+    if _is_backing_up or _backup_lock.locked():
+        logging.info("Backup already in progress; skipping overlapping run.")
+        return None
+
     async with _backup_lock:
+        _is_backing_up = True
         try:
             now_ist = get_ist_now()
             BOT_STATE["meta"]["last_backup_ist"] = now_ist
@@ -335,11 +343,13 @@ async def perform_backup(bot) -> int | None:
             logging.error(f"Backup failed: {e}")
             save_local_json(STATE_FILE, BOT_STATE)
             return None
+        finally:
+            _is_backing_up = False
 
 
 async def _debounced_backup_worker(bot) -> None:
     try:
-        await asyncio.sleep(5)
+        await asyncio.sleep(BACKUP_DEBOUNCE_SECONDS)
         await perform_backup(bot)
     except asyncio.CancelledError:
         pass
@@ -423,13 +433,17 @@ async def restore_on_startup(bot) -> None:
 async def track_user_activity(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    # CRITICAL Loop-Breaker Guards
+    # CRITICAL Loop-Breaker Guards (exit before logging or scheduling backup)
+    if update.effective_chat and str(update.effective_chat.id) == str(BACKUP_CHANNEL_ID):
+        return
     if update.channel_post or update.edited_channel_post:
         return
-    if update.effective_chat and update.effective_chat.id == BACKUP_CHANNEL_ID:
+    if update.effective_chat and update.effective_chat.type == "channel":
         return
     user = update.effective_user
     if not user or user.is_bot:
+        return
+    if update.effective_message and update.effective_message.pinned_message:
         return
 
     now_ist = get_ist_now()
